@@ -1,0 +1,6 @@
+{
+  "name": "AquaGuard – Smart Water Quality Management System",
+  "description": "CBSE Class 12 AI & SDG 6 Smart Water Quality Management System with transparent rule-based analysis, interactive charts, PDF reporting, and Firebase persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

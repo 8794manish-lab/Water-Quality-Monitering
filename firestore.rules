@@ -1,0 +1,156 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // UserProfile Validation Blueprint
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'organization', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 200
+        && data.role is string
+        && data.role in ['student', 'educator', 'citizen', 'researcher']
+        && (!('organization' in data) || (data.organization is string && data.organization.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // WaterSample Parameter Status Map Blueprint
+    function isValidParameterStatuses(statuses) {
+      return statuses is map
+        && statuses.keys().hasAll(['ph', 'turbidity', 'dissolvedOxygen', 'tds', 'conductivity', 'temperature'])
+        && statuses.keys().hasOnly(['ph', 'turbidity', 'dissolvedOxygen', 'tds', 'conductivity', 'temperature'])
+        && statuses.ph in ['safe', 'warning', 'poor']
+        && statuses.turbidity in ['safe', 'warning', 'poor']
+        && statuses.dissolvedOxygen in ['safe', 'warning', 'poor']
+        && statuses.tds in ['safe', 'warning', 'poor']
+        && statuses.conductivity in ['safe', 'warning', 'poor']
+        && statuses.temperature in ['safe', 'warning', 'poor'];
+    }
+
+    // WaterSample Validation Blueprint
+    function isValidWaterSample(data) {
+      return data.keys().hasAll([
+          'userId', 'locationName', 'waterSourceType', 'collectedAt',
+          'ph', 'turbidity', 'dissolvedOxygen', 'tds', 'conductivity', 'temperature',
+          'overallScore', 'classification', 'summaryExplanation',
+          'abnormalParameters', 'recommendations', 'parameterStatuses',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'locationName', 'waterSourceType', 'collectedAt',
+          'ph', 'turbidity', 'dissolvedOxygen', 'tds', 'conductivity', 'temperature',
+          'overallScore', 'classification', 'summaryExplanation',
+          'abnormalParameters', 'recommendations', 'parameterStatuses',
+          'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.locationName is string
+        && data.locationName.size() >= 1
+        && data.locationName.size() <= 120
+        && data.waterSourceType is string
+        && data.waterSourceType in [
+          'Tap Water', 'Municipal Supply', 'Groundwater / Borewell',
+          'River / Lake', 'Rainwater', 'Filtered / RO'
+        ]
+        && data.collectedAt is string
+        && data.collectedAt.size() >= 10
+        && data.collectedAt.size() <= 40
+        && data.ph is number && data.ph >= 0 && data.ph <= 14
+        && data.turbidity is number && data.turbidity >= 0 && data.turbidity <= 1000
+        && data.dissolvedOxygen is number && data.dissolvedOxygen >= 0 && data.dissolvedOxygen <= 25
+        && data.tds is number && data.tds >= 0 && data.tds <= 5000
+        && data.conductivity is number && data.conductivity >= 0 && data.conductivity <= 10000
+        && data.temperature is number && data.temperature >= -5 && data.temperature <= 60
+        && data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100
+        && data.classification is string && data.classification in ['Safe', 'Warning', 'Poor']
+        && data.summaryExplanation is string && data.summaryExplanation.size() >= 1 && data.summaryExplanation.size() <= 1500
+        && data.abnormalParameters is list && data.abnormalParameters.size() <= 6
+        && (data.abnormalParameters.size() == 0 || data.abnormalParameters[0] is string)
+        && data.recommendations is list && data.recommendations.size() <= 10
+        && (data.recommendations.size() == 0 || data.recommendations[0] is string)
+        && isValidParameterStatuses(data.parameterStatuses)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection: /users/{userId} (Strict PII Isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'organization', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // Collection: /waterSamples/{sampleId} (Owner-Enforced Queries)
+    match /waterSamples/{sampleId} {
+      allow get: if isSignedIn() && isValidId(sampleId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(sampleId)
+        && isValidWaterSample(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(sampleId)
+        && existing().userId == request.auth.uid
+        && isValidWaterSample(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['locationName', 'waterSourceType', 'notes', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(sampleId) && existing().userId == request.auth.uid;
+    }
+  }
+}
